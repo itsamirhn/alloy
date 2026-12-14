@@ -36,6 +36,7 @@ import (
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/self"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/snmp"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/snowflake"
+	"github.com/grafana/alloy/internal/component/prometheus/exporter/sqlite"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/squid"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/static"
 	"github.com/grafana/alloy/internal/component/prometheus/exporter/statsd"
@@ -372,6 +373,16 @@ func TestInstanceKey(t *testing.T) {
 			},
 			// TODO: is this enough?
 			expectedInstanceLabel: "test-account",
+		},
+		{
+			testName:      "sqlite",
+			componentName: "prometheus.exporter.sqlite",
+			args: sqlite.Arguments{
+				Path:        "/var/lib/app/app.db",
+				QueryConfig: "collector_name: app\nmetrics:\n  - metric_name: app_up\n    type: gauge\n    help: Up.\n    values: [value]\n    query: SELECT 1 AS value\n",
+				Timeout:     10 * time.Second,
+			},
+			expectedInstanceLabel: "/var/lib/app/app.db",
 		},
 		{
 			testName:      "squid",
