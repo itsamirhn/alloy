@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/burningalchemist/sql_exporter"
@@ -69,16 +70,17 @@ func (a *Arguments) Validate() error {
 	if a.Timeout <= 0 {
 		return errors.New("timeout must be positive")
 	}
-	if _, err := parseQueryConfig(a.QueryConfig); err != nil {
-		return err
-	}
-	return nil
+	_, err := parseQueryConfig(a.QueryConfig)
+	return err
 }
 
 func parseQueryConfig(s string) (*config.CollectorConfig, error) {
 	var cc config.CollectorConfig
 	if err := yaml.UnmarshalStrict([]byte(s), &cc); err != nil {
 		return nil, fmt.Errorf("invalid query_config: %w", err)
+	}
+	if len(cc.Metrics) == 0 {
+		return nil, errors.New("invalid query_config: no metrics defined")
 	}
 	return &cc, nil
 }
@@ -142,7 +144,9 @@ func (c *sqliteConfig) NewIntegration(l *slog.Logger) (integrations.Integration,
 		&config.GlobalConfig{
 			ScrapeTimeout: model.Duration(c.timeout),
 			MaxConns:      1,
-			MaxIdleConns:  1,
+			// Keep no idle connection, so every scrape opens the current file: an idle
+			// connection would keep reading a database file that was replaced or deleted.
+			MaxIdleConns: 0,
 		},
 		&enablePing,
 	)
@@ -150,13 +154,14 @@ func (c *sqliteConfig) NewIntegration(l *slog.Logger) (integrations.Integration,
 		return nil, fmt.Errorf("failed to create sqlite target: %w", err)
 	}
 
+	col := &targetCollector{target: t, timeout: c.timeout, logger: l}
 	return integrations.NewCollectorIntegration(
 		c.Name(),
 		integrations.WithLogger(l),
-		integrations.WithCollectors(&targetCollector{target: t, timeout: c.timeout, logger: l}),
+		integrations.WithCollectors(col),
 		integrations.WithRunner(func(ctx context.Context) error {
 			<-ctx.Done()
-			if err := t.Close(); err != nil {
+			if err := col.close(); err != nil {
 				l.Warn("failed to close sqlite target", "err", err)
 			}
 			return ctx.Err()
@@ -169,6 +174,22 @@ type targetCollector struct {
 	target  sql_exporter.Target
 	timeout time.Duration
 	logger  *slog.Logger
+
+	// mut makes close wait for running scrapes. The target reopens its connection
+	// when it is used after being closed, so collecting after close must not happen.
+	mut    sync.RWMutex
+	closed bool
+}
+
+// close waits for running scrapes, then closes the target. Later scrapes return no metrics.
+func (c *targetCollector) close() error {
+	c.mut.Lock()
+	defer c.mut.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	return c.target.Close()
 }
 
 // Describe sends no descriptors, which marks the collector as unchecked.
@@ -176,6 +197,11 @@ func (c *targetCollector) Describe(chan<- *prometheus.Desc) {}
 
 // Collect runs the configured queries and sends the results as metrics.
 func (c *targetCollector) Collect(ch chan<- prometheus.Metric) {
+	c.mut.RLock()
+	defer c.mut.RUnlock()
+	if c.closed {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()
 

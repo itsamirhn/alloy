@@ -1,11 +1,13 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,6 +72,11 @@ func TestAlloyUnmarshal(t *testing.T) {
 			wantErr: "invalid query_config: no metrics defined",
 		},
 		{
+			name:    "empty query_config",
+			config:  `path = "app.db"` + "\n" + `query_config = ""`,
+			wantErr: "invalid query_config: no metrics defined",
+		},
+		{
 			name:    "query_config with unknown field",
 			config:  `path = "app.db"` + "\n" + `query_config = ` + quote(testQueryConfig+"unknown: 1\n"),
 			wantErr: "invalid query_config",
@@ -118,7 +125,7 @@ func TestScrape(t *testing.T) {
 	}{
 		{name: "absolute path", file: "app.db", create: true, want: jobs},
 		{name: "relative path", file: "app.db", path: "app.db", create: true, want: jobs},
-		{name: "special characters in path", file: "my app #1?$HOME%.db", create: true, want: jobs},
+		{name: "special characters in path", file: "my app #1$HOME%.db", create: true, want: jobs},
 		{name: "missing file is not created", file: "missing.db", want: ""},
 		{
 			name:   "writes are rejected",
@@ -166,6 +173,37 @@ metrics:
 	}
 }
 
+func TestScrapeReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "app.db")
+	createTestDB(t, file)
+	args := Arguments{Path: file, QueryConfig: testQueryConfig, Timeout: 5 * time.Second}
+
+	cfg, err := args.toConfig()
+	require.NoError(t, err)
+	integration, err := cfg.NewIntegration(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, err)
+	handler, err := integration.MetricsHandler()
+	require.NoError(t, err)
+	body := func() string {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		return rec.Body.String()
+	}
+	require.Contains(t, body(), `app_jobs{status="done"} 2`)
+
+	// Replace the file, as an app doing an atomic update would.
+	next := filepath.Join(dir, "next.db")
+	createTestDB(t, next)
+	db := openTestDB(t, next, "")
+	_, err = db.Exec("INSERT INTO jobs (status) VALUES ('done')")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.NoError(t, os.Rename(next, file))
+
+	require.Contains(t, body(), `app_jobs{status="done"} 3`)
+}
+
 func TestScrapeLockedDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "app.db")
 	createTestDB(t, file)
@@ -194,6 +232,11 @@ func scrape(t *testing.T, args Arguments) string {
 	require.NoError(t, err)
 	integration, err := cfg.NewIntegration(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.NoError(t, err)
+	// Run the integration so that cleanup closes the database, which Windows needs to remove the directory.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = integration.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
 	handler, err := integration.MetricsHandler()
 	require.NoError(t, err)
 

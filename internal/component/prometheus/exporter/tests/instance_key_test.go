@@ -3,6 +3,7 @@ package exporter_test
 import (
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,8 @@ type testConfig struct {
 }
 
 func TestInstanceKey(t *testing.T) {
+	sqliteAbsPath, err := filepath.Abs("/var/lib/app/app.db")
+	require.NoError(t, err)
 	tests := []testConfig{
 		{
 			testName:              "agent / self",
@@ -382,7 +385,7 @@ func TestInstanceKey(t *testing.T) {
 				QueryConfig: "collector_name: app\nmetrics:\n  - metric_name: app_up\n    type: gauge\n    help: Up.\n    values: [value]\n    query: SELECT 1 AS value\n",
 				Timeout:     10 * time.Second,
 			},
-			expectedInstanceLabel: "/var/lib/app/app.db",
+			expectedInstanceLabel: sqliteAbsPath,
 		},
 		{
 			testName:      "squid",

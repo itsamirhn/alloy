@@ -41,7 +41,7 @@ You can use the following arguments with `prometheus.exporter.sqlite`:
 | -------------- | ---------- | ------------------------------------------------------------ | ------- | -------- |
 | `path`         | `string`   | Path to the SQLite database file.                            |         | yes      |
 | `query_config` | `string`   | Collector configuration that maps SQL queries to metrics.    |         | yes      |
-| `timeout`      | `duration` | How long to wait for a database lock and to run the queries. | `"10s"` | no       |
+| `timeout`      | `duration` | Total time for one scrape, including waiting for database locks. | `"10s"` | no       |
 
 `path` can be absolute or relative to the working directory of {{< param "PRODUCT_NAME" >}}.
 The file must already exist.
@@ -54,9 +54,13 @@ You can also load it from the exports of another component, for example `local.f
 
 The component sets the `instance` label on its exported targets to the absolute path of the database file.
 
-The component opens the database with `mode=ro` and a busy timeout equal to `timeout`.
-If another process holds a lock on the database for longer than `timeout`, the scrape returns no metrics for that collection.
-In a database that uses [write-ahead logging][wal], readers aren't blocked by writers.
+The component opens the database with `mode=ro` and a busy timeout equal to `timeout`, and opens a new connection for each scrape, so it always reads the current file.
+`timeout` is the total time for all queries in one scrape.
+If a query doesn't finish in that time, for example because another process holds a lock on the database, the component drops the metrics from the queries that didn't finish and logs the error.
+
+The component never writes to your data.
+For a database that uses [write-ahead logging][wal], readers aren't blocked by writers, but SQLite needs the `-wal` and `-shm` files next to the database.
+If they don't exist, SQLite creates them, so the user that runs {{< param "PRODUCT_NAME" >}} needs write access to the directory of the database file.
 
 [sql-exporter-collectors]: https://github.com/burningalchemist/sql_exporter#collectors
 [wal]: https://www.sqlite.org/wal.html
